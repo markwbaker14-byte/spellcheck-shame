@@ -31,6 +31,21 @@ async function init(): Promise<void> {
   });
   document.addEventListener("input", onInput, true);
   document.addEventListener("focusin", onFocusIn, true);
+  const obs = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === "attributes" && r.target instanceof HTMLElement) {
+        // If a watched field becomes ineligible (e.g., type=password), drop it.
+        if (fields.has(r.target) && !isEligible(r.target)) {
+          fields.delete(r.target);
+        }
+      }
+    }
+  });
+  obs.observe(document.documentElement, {
+    attributes: true,
+    subtree: true,
+    attributeFilter: ["type", "autocomplete", "data-spellcheck-shame", "contenteditable"],
+  });
 }
 
 function onFocusIn(e: FocusEvent): void {
