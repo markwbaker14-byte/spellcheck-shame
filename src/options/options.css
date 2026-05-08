@@ -1,0 +1,7 @@
+body { font-family: system-ui, sans-serif; max-width: 600px; margin: 24px auto; padding: 0 16px; }
+h1 { font-size: 18px; }
+section { margin: 16px 0; }
+label { display: block; margin-bottom: 4px; }
+textarea, input[type="text"], select { display: block; width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
+button { padding: 6px 14px; }
+#status { margin-left: 10px; color: #2a8; }
