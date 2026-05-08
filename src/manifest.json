@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Spellcheck Shame",
+  "version": "0.1.0",
+  "description": "Get cheered for clean sentences. Get meme-sprayed for typos.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "options_page": "src/options/index.html",
+  "background": {
+    "service_worker": "src/background/service_worker.ts",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/main.ts"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": ["storage"],
+  "host_permissions": ["<all_urls>"],
+  "commands": {
+    "panic-mute": {
+      "suggested_key": { "default": "Ctrl+Shift+U", "mac": "Command+Shift+U" },
+      "description": "Mute Spellcheck Shame on the active site for the session"
+    }
+  },
+  "web_accessible_resources": [
+    { "resources": ["sounds/*", "memes/*"], "matches": ["<all_urls>"] }
+  ]
+}
