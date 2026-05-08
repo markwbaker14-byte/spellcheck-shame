@@ -1,10 +1,21 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html>
   <head>
-    <meta charset="UTF-8" />
-    <title>Spellcheck Shame</title>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <p>Spellcheck Shame</p>
+    <h1>Spellcheck Shame</h1>
+    <div class="row">
+      <span>This site:</span>
+      <button id="toggleSite" type="button">…</button>
+    </div>
+    <div class="row">
+      <button id="muteSession" type="button">Mute for this session</button>
+    </div>
+    <div class="row">
+      <a id="openOptions" href="#">Settings</a>
+    </div>
+    <script type="module" src="popup.ts"></script>
   </body>
 </html>
