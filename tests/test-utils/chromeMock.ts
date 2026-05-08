@@ -1,7 +1,7 @@
 type Listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
 export function installChromeStorageMock() {
-  const stores: Record<string, Record<string, unknown>> = { sync: {}, session: {} };
+  const stores: { sync: Record<string, unknown>; session: Record<string, unknown> } = { sync: {}, session: {} };
   const listeners: Listener[] = [];
   const make = (areaName: "sync" | "session") => ({
     get: (keys: string | string[] | null, cb?: (items: Record<string, unknown>) => void) => {
