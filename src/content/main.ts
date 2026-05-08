@@ -24,7 +24,8 @@ let activeOverlay: Overlay | null = null;
 void init();
 
 async function init(): Promise<void> {
-  settings = await sendMessage<{ type: "SETTINGS"; settings: Settings }>({ type: "GET_SETTINGS" }).then((m) => m.settings);
+  const initial = await sendMessage<{ type: "SETTINGS"; settings: Settings }>({ type: "GET_SETTINGS" });
+  settings = initial?.settings ?? null;
   chrome.runtime.onMessage.addListener((msg: ToContent) => {
     if (msg.type === "VERDICT") pending.get(msg.requestId)?.(msg.verdict);
     if (msg.type === "SETTINGS_CHANGED") settings = msg.settings;
@@ -83,8 +84,16 @@ async function onIdle(el: Element, state: FieldState): Promise<void> {
 
 async function checkSentence(sentence: string): Promise<Verdict> {
   const requestId = nextRequestId++;
-  return new Promise((resolve) => {
-    pending.set(requestId, (v) => { pending.delete(requestId); resolve(v); });
+  return new Promise<Verdict>((resolve) => {
+    let settled = false;
+    const finish = (v: Verdict) => {
+      if (settled) return;
+      settled = true;
+      pending.delete(requestId);
+      resolve(v);
+    };
+    pending.set(requestId, finish);
+    setTimeout(() => finish({ kind: "dropped" }), 10_000);
     void chrome.runtime.sendMessage({ type: "CHECK_SENTENCE", sentence, requestId } satisfies ToServiceWorker);
   });
 }
@@ -140,7 +149,7 @@ async function showShame(el: Element, sentence: string, matches: LTMatch[]): Pro
   activeOverlay = new Overlay({
     sentence,
     matches,
-    memeUrls: memesResp.urls,
+    memeUrls: memesResp?.urls ?? [],
     safeWord: settings?.safeWord ?? "uncle",
     onSafeWord: async () => {
       const url = new URL(window.location.href);
@@ -153,6 +162,7 @@ async function showShame(el: Element, sentence: string, matches: LTMatch[]): Pro
       replaceSentence(original, sentence, corrected);
       restore();
       celebrateClean(original, corrected);
+      activeOverlay = null;
     },
     onMirrorTextChanged: (text) => {
       if (mirrorTimer) clearTimeout(mirrorTimer);
@@ -161,7 +171,6 @@ async function showShame(el: Element, sentence: string, matches: LTMatch[]): Pro
         if (!activeOverlay) return;
         if (verdict.kind === "clean") {
           activeOverlay.succeed(text);
-          activeOverlay = null;
         } else if (verdict.kind === "dirty") {
           activeOverlay.shake();
           activeOverlay.updateMatches(verdict.matches);
@@ -173,8 +182,9 @@ async function showShame(el: Element, sentence: string, matches: LTMatch[]): Pro
   function restore() {
     if (original instanceof HTMLInputElement || original instanceof HTMLTextAreaElement) {
       original.readOnly = wasReadOnly;
-    } else if (wasEditable !== null) {
-      original.setAttribute("contenteditable", wasEditable);
+    } else if (original.getAttribute("contenteditable") === "false") {
+      if (wasEditable === null) original.removeAttribute("contenteditable");
+      else original.setAttribute("contenteditable", wasEditable);
     }
   }
 }
@@ -185,8 +195,23 @@ function readText(el: Element): string {
   return "";
 }
 
-function sendMessage<T extends ToContent>(msg: ToServiceWorker): Promise<T> {
+function sendMessage<T extends ToContent>(msg: ToServiceWorker): Promise<T | null> {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage(msg, (response: T) => resolve(response));
+    let settled = false;
+    const finish = (response: T | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(response);
+    };
+    setTimeout(() => finish(null), 10_000);
+    try {
+      chrome.runtime.sendMessage(msg, (response: T) => {
+        // chrome.runtime.lastError accessed to clear it; ignore the value.
+        void chrome.runtime.lastError;
+        finish(response ?? null);
+      });
+    } catch {
+      finish(null);
+    }
   });
 }
