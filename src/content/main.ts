@@ -21,7 +21,11 @@ let nextRequestId = 1;
 const pending = new Map<number, (v: Verdict) => void>();
 let activeOverlay: Overlay | null = null;
 
-void init();
+// crxjs v2 wraps content scripts and calls `onExecute` from the loader,
+// so a bare top-level call would never fire. Export it instead.
+export function onExecute(): void {
+  void init();
+}
 
 async function init(): Promise<void> {
   const initial = await sendMessage<{ type: "SETTINGS"; settings: Settings }>({ type: "GET_SETTINGS" });
