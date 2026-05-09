@@ -133,15 +133,18 @@ function handleVerdict(el: Element, sentence: string, verdict: Verdict): void {
 }
 
 function celebrateClean(el: Element, sentence: string): void {
-  if (!settings) return;
+  console.log("[ss] celebrateClean settings=", settings);
   const rect = endRectFor(el, sentence);
   if (rect) celebrateAt(rect);
-  playDing(settings.volume, settings.muted);
+  playDing(settings?.volume ?? 0.7, settings?.muted ?? false);
 }
 
 function endRectFor(el: Element, _sentence: string): DOMRect | null {
   const r = el.getBoundingClientRect();
-  return r;
+  // Anchor near the field's bottom-right so the chip floats up over the
+  // field (visible) rather than above its top edge (often off-screen for
+  // fields near the viewport top).
+  return DOMRect.fromRect({ x: r.right - 8, y: r.bottom - 8, width: 0, height: 0 });
 }
 
 async function showShame(el: Element, sentence: string, matches: LTMatch[]): Promise<void> {
