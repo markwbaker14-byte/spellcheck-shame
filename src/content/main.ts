@@ -18,12 +18,12 @@ interface FieldState {
 const fields = new WeakMap<Element, FieldState>();
 let settings: Settings | null = null;
 let nextRequestId = 1;
-const pending = new Map<number, (v: Verdict) => void>();
 let activeOverlay: Overlay | null = null;
 
 // crxjs v2 wraps content scripts and calls `onExecute` from the loader,
 // so a bare top-level call would never fire. Export it instead.
 export function onExecute(): void {
+  console.log("[spellcheck-shame] content script loaded");
   void init();
 }
 
@@ -31,7 +31,6 @@ async function init(): Promise<void> {
   const initial = await sendMessage<{ type: "SETTINGS"; settings: Settings }>({ type: "GET_SETTINGS" });
   settings = initial?.settings ?? null;
   chrome.runtime.onMessage.addListener((msg: ToContent) => {
-    if (msg.type === "VERDICT") pending.get(msg.requestId)?.(msg.verdict);
     if (msg.type === "SETTINGS_CHANGED") settings = msg.settings;
   });
   document.addEventListener("input", onInput, true);
@@ -63,14 +62,15 @@ function onFocusIn(e: FocusEvent): void {
 function onInput(e: Event): void {
   if (activeOverlay) return; // overlay handles its own mirror input
   const el = e.target as Element | null;
-  if (!el || !isEligible(el)) return;
+  if (!el || !isEligible(el)) { console.log("[ss] input ignored: not eligible", el); return; }
   let state = fields.get(el);
   if (!state) {
     state = { buffer: new SentenceBuffer(), cache: new RecentlyJudgedCache(SENTENCE_LRU_PER_FIELD) };
     fields.set(el, state);
   }
   const text = readText(el);
-  if (text.length < MIN_FIELD_CHARS_BEFORE_CHECK) return;
+  if (text.length < MIN_FIELD_CHARS_BEFORE_CHECK) { console.log("[ss] input under threshold:", text.length); return; }
+  console.log("[ss] input scheduled, len=", text.length);
   state.buffer.setText(text);
   if (state.idleTimer) clearTimeout(state.idleTimer);
   state.idleTimer = window.setTimeout(() => onIdle(el, state!), IDLE_DEBOUNCE_MS);
@@ -78,27 +78,36 @@ function onInput(e: Event): void {
 
 async function onIdle(el: Element, state: FieldState): Promise<void> {
   const finished = state.buffer.drainFinished();
+  console.log("[ss] idle fired, finished sentences=", finished);
   for (const sentence of finished) {
     if (state.cache.has(sentence)) continue;
     state.cache.remember(sentence);
     const verdict = await checkSentence(sentence);
+    console.log("[ss] verdict for", JSON.stringify(sentence), "=", verdict);
     handleVerdict(el, sentence, verdict);
   }
 }
 
 async function checkSentence(sentence: string): Promise<Verdict> {
   const requestId = nextRequestId++;
+  const msg: ToServiceWorker = { type: "CHECK_SENTENCE", sentence, requestId };
   return new Promise<Verdict>((resolve) => {
     let settled = false;
     const finish = (v: Verdict) => {
       if (settled) return;
       settled = true;
-      pending.delete(requestId);
       resolve(v);
     };
-    pending.set(requestId, finish);
     setTimeout(() => finish({ kind: "dropped" }), 10_000);
-    void chrome.runtime.sendMessage({ type: "CHECK_SENTENCE", sentence, requestId } satisfies ToServiceWorker);
+    try {
+      chrome.runtime.sendMessage(msg, (response: { type: "VERDICT"; verdict: Verdict } | undefined) => {
+        void chrome.runtime.lastError;
+        if (response && response.type === "VERDICT") finish(response.verdict);
+        else finish({ kind: "dropped" });
+      });
+    } catch {
+      finish({ kind: "dropped" });
+    }
   });
 }
 
