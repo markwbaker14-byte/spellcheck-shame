@@ -1,0 +1,217 @@
+import { isEligible } from "./fieldEligibility";
+import { SentenceBuffer } from "./sentenceBuffer";
+import { RecentlyJudgedCache } from "./recentlyJudgedCache";
+import { celebrateAt } from "./celebration";
+import { playDing } from "./audio";
+import { showRateLimitToast, showOfflineToast, hide as hideToast } from "./toast";
+import { Overlay } from "./overlay";
+import { replaceSentence } from "./frameworkWrite";
+import { IDLE_DEBOUNCE_MS, MIRROR_DEBOUNCE_MS, SENTENCE_LRU_PER_FIELD, MIN_FIELD_CHARS_BEFORE_CHECK } from "../shared/constants";
+import type { Settings, ToServiceWorker, ToContent, Verdict, LTMatch } from "../shared/types";
+
+interface FieldState {
+  buffer: SentenceBuffer;
+  cache: RecentlyJudgedCache;
+  idleTimer?: number;
+}
+
+const fields = new WeakMap<Element, FieldState>();
+let settings: Settings | null = null;
+let nextRequestId = 1;
+const pending = new Map<number, (v: Verdict) => void>();
+let activeOverlay: Overlay | null = null;
+
+void init();
+
+async function init(): Promise<void> {
+  const initial = await sendMessage<{ type: "SETTINGS"; settings: Settings }>({ type: "GET_SETTINGS" });
+  settings = initial?.settings ?? null;
+  chrome.runtime.onMessage.addListener((msg: ToContent) => {
+    if (msg.type === "VERDICT") pending.get(msg.requestId)?.(msg.verdict);
+    if (msg.type === "SETTINGS_CHANGED") settings = msg.settings;
+  });
+  document.addEventListener("input", onInput, true);
+  document.addEventListener("focusin", onFocusIn, true);
+  const obs = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === "attributes" && r.target instanceof HTMLElement) {
+        // If a watched field becomes ineligible (e.g., type=password), drop it.
+        if (fields.has(r.target) && !isEligible(r.target)) {
+          fields.delete(r.target);
+        }
+      }
+    }
+  });
+  obs.observe(document.documentElement, {
+    attributes: true,
+    subtree: true,
+    attributeFilter: ["type", "autocomplete", "data-spellcheck-shame", "contenteditable"],
+  });
+}
+
+function onFocusIn(e: FocusEvent): void {
+  const el = e.target as Element | null;
+  if (el && isEligible(el) && !fields.has(el)) {
+    fields.set(el, { buffer: new SentenceBuffer(), cache: new RecentlyJudgedCache(SENTENCE_LRU_PER_FIELD) });
+  }
+}
+
+function onInput(e: Event): void {
+  if (activeOverlay) return; // overlay handles its own mirror input
+  const el = e.target as Element | null;
+  if (!el || !isEligible(el)) return;
+  let state = fields.get(el);
+  if (!state) {
+    state = { buffer: new SentenceBuffer(), cache: new RecentlyJudgedCache(SENTENCE_LRU_PER_FIELD) };
+    fields.set(el, state);
+  }
+  const text = readText(el);
+  if (text.length < MIN_FIELD_CHARS_BEFORE_CHECK) return;
+  state.buffer.setText(text);
+  if (state.idleTimer) clearTimeout(state.idleTimer);
+  state.idleTimer = window.setTimeout(() => onIdle(el, state!), IDLE_DEBOUNCE_MS);
+}
+
+async function onIdle(el: Element, state: FieldState): Promise<void> {
+  const finished = state.buffer.drainFinished();
+  for (const sentence of finished) {
+    if (state.cache.has(sentence)) continue;
+    state.cache.remember(sentence);
+    const verdict = await checkSentence(sentence);
+    handleVerdict(el, sentence, verdict);
+  }
+}
+
+async function checkSentence(sentence: string): Promise<Verdict> {
+  const requestId = nextRequestId++;
+  return new Promise<Verdict>((resolve) => {
+    let settled = false;
+    const finish = (v: Verdict) => {
+      if (settled) return;
+      settled = true;
+      pending.delete(requestId);
+      resolve(v);
+    };
+    pending.set(requestId, finish);
+    setTimeout(() => finish({ kind: "dropped" }), 10_000);
+    void chrome.runtime.sendMessage({ type: "CHECK_SENTENCE", sentence, requestId } satisfies ToServiceWorker);
+  });
+}
+
+function handleVerdict(el: Element, sentence: string, verdict: Verdict): void {
+  switch (verdict.kind) {
+    case "clean":
+      celebrateClean(el, sentence);
+      hideToast();
+      break;
+    case "dirty":
+      void showShame(el, sentence, verdict.matches);
+      break;
+    case "rate-limited":
+      showRateLimitToast(verdict.resumesInMs);
+      break;
+    case "offline":
+      showOfflineToast(verdict.retriesInMs);
+      break;
+    case "dropped":
+    default:
+      break;
+  }
+}
+
+function celebrateClean(el: Element, sentence: string): void {
+  if (!settings) return;
+  const rect = endRectFor(el, sentence);
+  if (rect) celebrateAt(rect);
+  playDing(settings.volume, settings.muted);
+}
+
+function endRectFor(el: Element, _sentence: string): DOMRect | null {
+  const r = el.getBoundingClientRect();
+  return r;
+}
+
+async function showShame(el: Element, sentence: string, matches: LTMatch[]): Promise<void> {
+  if (activeOverlay) return; // never overlap
+  const original = el as HTMLElement;
+  const wasReadOnly = (original as HTMLInputElement).readOnly ?? false;
+  const wasEditable = original.getAttribute("contenteditable");
+
+  if (original instanceof HTMLInputElement || original instanceof HTMLTextAreaElement) {
+    original.readOnly = true;
+  } else if (original.isContentEditable) {
+    original.setAttribute("contenteditable", "false");
+  }
+
+  const memesResp = await sendMessage<{ type: "MEMES"; urls: string[] }>({ type: "GET_MEMES", count: 10 });
+  let mirrorTimer: number | null = null;
+
+  activeOverlay = new Overlay({
+    sentence,
+    matches,
+    memeUrls: memesResp?.urls ?? [],
+    safeWord: settings?.safeWord ?? "uncle",
+    onSafeWord: async () => {
+      const url = new URL(window.location.href);
+      void chrome.runtime.sendMessage({ type: "MUTE_HOSTNAME_SESSION", hostname: url.hostname } satisfies ToServiceWorker);
+      restore();
+      activeOverlay?.dismiss();
+      activeOverlay = null;
+    },
+    onCorrected: (corrected) => {
+      replaceSentence(original, sentence, corrected);
+      restore();
+      celebrateClean(original, corrected);
+      activeOverlay = null;
+    },
+    onMirrorTextChanged: (text) => {
+      if (mirrorTimer) clearTimeout(mirrorTimer);
+      mirrorTimer = window.setTimeout(async () => {
+        const verdict = await checkSentence(text);
+        if (!activeOverlay) return;
+        if (verdict.kind === "clean") {
+          activeOverlay.succeed(text);
+        } else if (verdict.kind === "dirty") {
+          activeOverlay.shake();
+          activeOverlay.updateMatches(verdict.matches);
+        }
+      }, MIRROR_DEBOUNCE_MS);
+    },
+  });
+
+  function restore() {
+    if (original instanceof HTMLInputElement || original instanceof HTMLTextAreaElement) {
+      original.readOnly = wasReadOnly;
+    } else if (original.getAttribute("contenteditable") === "false") {
+      if (wasEditable === null) original.removeAttribute("contenteditable");
+      else original.setAttribute("contenteditable", wasEditable);
+    }
+  }
+}
+
+function readText(el: Element): string {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
+  if (el instanceof HTMLElement && el.isContentEditable) return el.innerText;
+  return "";
+}
+
+function sendMessage<T extends ToContent>(msg: ToServiceWorker): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (response: T | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(response);
+    };
+    setTimeout(() => finish(null), 10_000);
+    try {
+      chrome.runtime.sendMessage(msg, (response: T) => {
+        // chrome.runtime.lastError accessed to clear it; ignore the value.
+        void chrome.runtime.lastError;
+        finish(response ?? null);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
