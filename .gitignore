@@ -17,3 +17,6 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Test artifacts
+test-results/

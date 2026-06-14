@@ -50,5 +50,5 @@ Only the data described above, only with the services listed.
 
 ## Contact
 
-Questions? Open an issue at <https://github.com/EXAMPLE/spellcheck-shame> or
-email markwbaker14@gmail.com.
+Questions? Open an issue at <https://github.com/markwbaker14-byte/spellcheck-shame> or
+email hi@mark-baker-studio.com.
